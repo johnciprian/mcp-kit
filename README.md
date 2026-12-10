@@ -1,0 +1,73 @@
+# mcp-kit
+
+What every MCP server of mine shares, so that a new server is its tools and nothing else.
+
+It started as the parts of the iCloud Mail server (`johnciprian/icloud-mcp`) that had nothing to do with mail, rebuilt on version 2 of the MCP TypeScript SDK (`@modelcontextprotocol/server`), which serves the 2026-07-28 revision of MCP: stateless, one server per request.
+
+## What is in it
+
+| Part | What it does |
+|---|---|
+| **The frame** (`createKitServer`) | One handler: the sign-in's addresses, a welcome page, `/health`, and `/mcp` behind the bearer check. Stateless: a restart or a second copy loses nothing. No CORS header leaves it, and a request for another host is refused. |
+| **The sign-in** (`src/signin`) | Its own OAuth 2.1 authorization server, because a connector on claude.ai needs one and the SDK has none. A login page with a password and a six-digit code from an authenticator app. Two lockouts: per address for any wrong attempt, and for everyone only after attempts that had the password right. Codes go only to Claude's callbacks, only with PKCE. Tokens are kept as hashes in one file, refresh tokens rotate, a reused one ends the sign-in, and revoking either token ends it too. A client may register, or name itself by the address of its metadata document on claude.ai or claude.com. |
+| **The tool table** (`tool`, `registerTools`) | Every tool is classed `read` or `write` in one table. A read-only server does not register its write tools. A client shows the classes apart, so reads can be allowed and writes asked about each time. |
+| **The start-up guard** (`assertEnforced`, inside `start`) | After it listens, the server sends itself a request without a token and stops unless it is refused with 401. It has already caught one real hole while this library was written (see `serve.ts`). |
+| **Code mode** (`codeModeTools`) | Two tools in place of many: `<prefix>_search` finds what the server can tell, `<prefix>_execute` runs a short script against it. Not part of MCP: to a client they are two ordinary tools. Give it functions that only read. |
+| **The sandbox** (`ProcessSandbox`) | A script runs in QuickJS (quickjs-ng, WebAssembly) inside a second process that is started with an empty environment for that one script. The script has no network, no files and no modules. Each call it makes is a message to the server's process, which holds the key, checks the name against the table, counts and logs it. Limits: 30 seconds, 128 MB, 50 calls, 256 KB of result. `Sandbox` is an interface, so the engine can be replaced. |
+
+## A server in thirty lines
+
+```ts
+import { codeModeTools, createKitServer, ProcessSandbox, tool } from "@johnciprian/mcp-kit";
+import { z } from "zod";
+
+const kit = await createKitServer({
+  name: "things",
+  title: "Things",
+  version: "1.0.0",
+  publicUrl: process.env.MCP_PUBLIC_URL!, // https://things-mcp.example.dev
+  storePath: "/data/sign-ins.json",
+  password: process.env.MCP_AUTH_PASSWORD!,
+  totpSecret: process.env.MCP_AUTH_TOTP_SECRET!,
+  readOnly: process.env.MCP_READ_ONLY === "true",
+  tools: [
+    ...codeModeTools({
+      prefix: "things",
+      subject: "the list of things",
+      usage: 'Call `await things.get(path)`.',
+      api: { things: { get: async (path) => read(String(path)) } },
+      catalog: [{ name: "GET /things", summary: "Every thing with its state." }],
+      sandbox: new ProcessSandbox(),
+    }),
+    tool({
+      name: "things_close",
+      title: "Close a thing",
+      description: "Closes one thing by its id.",
+      class: "write",
+      input: z.object({ id: z.number().int() }),
+      run: async ({ id }) => close(id),
+    }),
+  ],
+});
+await kit.start({ port: 8030, hostname: "0.0.0.0" });
+```
+
+The server runs on Node 22 or newer. The two login secrets are made with `node scripts/new-login.mjs "Things"`, by the owner, in his own terminal.
+
+## Rules for a server built on it
+
+- Every tool is in the table with its class, and a test asserts it (`toolClasses`).
+- Functions given to code mode only read. Anything that changes something is a named `write` tool.
+- A tool's error says what a model can do about it.
+- The process listens inside a container and publishes no port; a tunnel reaches it by the container's name.
+- The sign-ins file is on a volume. Deleting it signs every client out.
+
+## Working on it
+
+```bash
+npm install
+npm test        # the whole sign-in, a real MCP client, the sandbox, the guard over a real socket
+npm run typecheck
+```
+
+Not in it yet: a served skill, a wait as an MCP task, and the "front door" setting for a gateway. They come when a server needs them.
