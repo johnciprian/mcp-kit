@@ -1,0 +1,27 @@
+# CI for the library every MCP server is built on. It runs on this repository's Linux runner on the Jarvis
+# Studio (johnciprian/ci-cd), a new container for every job. The tests go through the whole sign-in as a
+# connector does, so a red run here is a hole in every server and is fixed before anything else.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    name: Check and test
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # `prepare` builds the library, so a failing build fails here.
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
