@@ -54,6 +54,12 @@ await kit.start({ port: 8030, hostname: "0.0.0.0" });
 
 The server runs on Node 22 or newer. The two login secrets are made with `node scripts/new-login.mjs "Things"`, by the owner, in his own terminal.
 
+A server names the library by a commit of this repository, so that it changes only when the server says so:
+
+```json
+"@johnciprian/mcp-kit": "github:johnciprian/mcp-kit#<commit>"
+```
+
 ## Rules for a server built on it
 
 - Every tool is in the table with its class, and a test asserts it (`toolClasses`).

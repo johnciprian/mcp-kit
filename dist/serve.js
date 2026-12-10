@@ -1,0 +1,140 @@
+/**
+ * The frame of a server: one handler that answers the sign-in's addresses, a welcome page, and the
+ * MCP address behind the bearer check, stateless, on the 2026-07-28 revision of MCP.
+ *
+ * A server gives its name, its tools and its settings, and gets something to listen with.
+ */
+import { serve as listen } from "@hono/node-server";
+import { bearerAuthChallengeResponse, createMcpHandler, getOAuthProtectedResourceMetadataUrl, hostHeaderValidationResponse, McpServer, verifyBearerToken, } from "@modelcontextprotocol/server";
+import { AuthorizationServer } from "./signin/authorization.js";
+import { createLogin } from "./signin/login.js";
+import { PAGE_HEADERS, welcomePage } from "./signin/page.js";
+import { signInRoutes } from "./signin/routes.js";
+import { SignInStore } from "./signin/store.js";
+import { registerTools } from "./tools.js";
+export const MCP_PATH = "/mcp";
+export async function createKitServer(options) {
+    const log = options.log ?? ((line) => console.error(`[${options.name}] ${line}`));
+    const issuer = new URL(options.publicUrl);
+    if (issuer.protocol !== "https:" && issuer.hostname !== "localhost" && issuer.hostname !== "127.0.0.1")
+        throw new Error("The public URL must be https: tokens and the login password cross it.");
+    if (issuer.pathname !== "/" || issuer.search !== "" || issuer.hash !== "")
+        throw new Error("The public URL is an origin, such as https://name.example.dev, with no path.");
+    if (options.password.length < 12)
+        throw new Error("The login password must have at least 12 characters.");
+    const resource = new URL(MCP_PATH, issuer);
+    const store = await SignInStore.open(options.storePath);
+    const authorization = new AuthorizationServer({ store, resource, redirectUris: options.redirectUris });
+    const login = createLogin({ store, password: options.password, totpSecret: options.totpSecret, log });
+    const writes = options.tools.filter((one) => one.class === "write");
+    const grants = options.grants ??
+        (options.readOnly || writes.length === 0
+            ? `read what ${options.title} holds. This server is read-only, so it cannot change anything.`
+            : `read what ${options.title} holds, and change it: ${writes.map((one) => one.title.toLowerCase()).join(", ")}.`);
+    let toolNames = [];
+    const build = (auth) => {
+        const server = new McpServer({ name: options.name, title: options.title, version: options.version }, { instructions: options.instructions });
+        toolNames = registerTools(server, options.tools, { readOnly: options.readOnly, context: { auth } });
+        options.extend?.(server);
+        return server;
+    };
+    // Once now, so a table with two tools of one name stops the server from starting, not a request.
+    build();
+    // One server per request, with nothing kept between two: a restart or a second copy loses nothing.
+    const mcp = createMcpHandler((context) => build(context.authInfo), {
+        onerror: (error) => log(`mcp: ${error.message}`),
+    });
+    const bearer = {
+        verifier: { verifyAccessToken: (token) => authorization.verifyAccessToken(token) },
+        resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resource),
+        // A token minted for another server is not accepted here.
+        expectedResource: resource,
+    };
+    /**
+     * The verified sign-in of a request, or the refusal to send. Told apart by a field, never by
+     * `instanceof Response`: the listener replaces the global `Response` class, so an answer the SDK
+     * made is not an instance of the one this file sees, and a check by class let every request
+     * without a token through. The start-up guard found that, which is what it is there for.
+     */
+    const gate = async (request) => {
+        try {
+            return { auth: await verifyBearerToken(request.headers.get("authorization"), bearer) };
+        }
+        catch (error) {
+            return { refusal: bearerAuthChallengeResponse(error, bearer) };
+        }
+    };
+    const addresses = new WeakMap();
+    const addressOf = (request) => {
+        // In front of this process stands exactly one proxy that ends TLS (the tunnel), and the last
+        // address in X-Forwarded-For is the one it added: the caller's. Anything before it the caller wrote.
+        const forwarded = request.headers.get("x-forwarded-for")?.split(",").pop()?.trim();
+        return forwarded || addresses.get(request);
+    };
+    const signIn = signInRoutes({ authorization, login, issuer, resource, title: options.title, grants, addressOf });
+    const allowedHosts = [issuer.hostname, "localhost", "127.0.0.1"];
+    const fetch = async (request, remoteAddress) => {
+        if (remoteAddress)
+            addresses.set(request, remoteAddress);
+        const url = new URL(request.url);
+        // No preflight is answered and no CORS header is sent: a page in a browser has no business here.
+        if (request.method === "OPTIONS")
+            return new Response(null, { status: 405, headers: { allow: "GET, POST" } });
+        const wrongHost = hostHeaderValidationResponse(request, allowedHosts);
+        if (wrongHost)
+            return wrongHost;
+        if (url.pathname === MCP_PATH) {
+            const checked = await gate(request);
+            if ("refusal" in checked)
+                return checked.refusal;
+            return mcp.fetch(request, { authInfo: checked.auth });
+        }
+        const answered = await signIn(request);
+        if (answered)
+            return answered;
+        if (url.pathname === "/" && request.method === "GET")
+            return new Response(welcomePage({ title: options.title, connectorUrl: resource.href }), { headers: PAGE_HEADERS });
+        if (url.pathname === "/health" && request.method === "GET")
+            return Response.json({ ok: true });
+        return Response.json({ error: "not_found" }, { status: 404 });
+    };
+    return {
+        fetch,
+        get toolNames() {
+            return toolNames;
+        },
+        start: async (bind) => {
+            const server = await new Promise((resolve) => {
+                const started = listen({
+                    fetch: (request, env) => fetch(request, env?.incoming?.socket?.remoteAddress),
+                    port: bind.port,
+                    hostname: bind.hostname,
+                }, () => resolve(started));
+            });
+            try {
+                await assertEnforced(`http://127.0.0.1:${bind.port}${MCP_PATH}`, issuer.hostname);
+            }
+            catch (error) {
+                server.close();
+                throw error;
+            }
+            log(`ready on ${bind.hostname}:${bind.port} as ${resource.href}, sign-in enforcing, ${options.readOnly ? "read-only" : "reads and writes"}, ${toolNames.length} tools`);
+            return server;
+        },
+    };
+}
+/**
+ * Proves that the MCP address refuses a request that carries no token, by sending one. That the
+ * sign-in is configured says nothing about whether a check stands in front of the address; this
+ * asks the running server itself, and a server that answers anything but 401 does not stay up.
+ */
+export async function assertEnforced(url, host) {
+    const answer = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", host },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    await answer.body?.cancel();
+    if (answer.status !== 401)
+        throw new Error(`The MCP address answered ${answer.status} to a request without a token. It must answer 401, so the server stops.`);
+}
