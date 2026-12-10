@@ -1,6 +1,6 @@
 {
   "name": "@johnciprian/mcp-kit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "What every MCP server of mine shares: the sign-in, the tool table, the start-up guard and code mode",
   "private": true,
   "type": "module",
@@ -20,7 +20,6 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "prepare": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test --test-timeout=30000 \"test/**/*.test.ts\""
   },
