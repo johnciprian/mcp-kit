@@ -1,7 +1,7 @@
 {
   "name": "@johnciprian/mcp-kit",
   "version": "0.2.0",
-  "description": "What every MCP server of mine shares: the sign-in, the tool table, the start-up guard and code mode",
+  "description": "What a self-hosted MCP server needs besides its tools: the sign-in, the tool table, the start-up guard and code mode",
   "private": true,
   "type": "module",
   "engines": {
@@ -21,6 +21,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "check:public": "node scripts/check-public.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --import tsx --test --test-timeout=30000 \"test/**/*.test.ts\""
   },

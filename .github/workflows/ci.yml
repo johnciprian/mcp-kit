@@ -1,6 +1,6 @@
-# CI for the library every MCP server is built on. It runs on this repository's Linux runner on the Jarvis
-# Studio (johnciprian/ci-cd), a new container for every job. The tests go through the whole sign-in as a
-# connector does, so a red run here is a hole in every server and is fixed before anything else.
+# CI for the library every MCP server is built on. It runs on a self-hosted Linux runner, a new container
+# for every job. The tests go through the whole sign-in as a connector does, so a red run here is a hole
+# in every server and is fixed before anything else.
 name: CI
 on:
   push:
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   check:
     name: Check and test
-    # The repository is public and this runner is a machine at home: a pull request from a fork is a
+    # The repository is public and this runner is a private machine: a pull request from a fork is a
     # stranger's code, and it does not run here.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux]
@@ -29,5 +29,6 @@ jobs:
       # and without building it. It must be what the sources build to.
       - run: npm run build
       - run: git diff --exit-code -- dist
+      - run: npm run check:public
       - run: npm run typecheck
       - run: npm test

@@ -1,7 +1,7 @@
 /**
  * Who is signed in: one JSON file, mode 0600, replaced atomically.
  *
- * Three rules, taken over from the iCloud Mail server this library started from:
+ * Three rules, taken over from the mail server this library started from:
  *
  *  - **Everything persists.** A restart that forgets a client or a token signs the phone out; a
  *    restart that forgets a revocation or a lockout is a security hole. Every change is on disk
