@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import { codeModeTools, createKitServer, decodeBase32, ProcessSandbox, tool, toolClasses, totpCode, type KitServer } from "../src/index.js";
+import { codeModeTools, createKitServer, decodeBase32, ProcessSandbox, tool, toolClasses, toolContent, toolResult, totpCode, type KitServer } from "../src/index.js";
 
 const PUBLIC = "https://kit.test";
 const PASSWORD = "correct horse battery";
@@ -352,4 +352,60 @@ test("a server that would start without a check in front of its address does not
   assert.equal((await call("Bearer made-up")).status, 401);
   assert.equal((await call(`Bearer ${tokens.access_token}`)).status, 200);
   real.close();
+});
+
+test("a server's icon is answered without a sign-in, named to a client, and opens nothing else", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "mcp-kit-"));
+  const body = new Uint8Array([137, 80, 78, 71]);
+  const kit = await createKitServer({
+    name: "things",
+    title: "Things",
+    version: "0.0.1",
+    publicUrl: PUBLIC,
+    storePath: join(folder, "sign-ins.json"),
+    password: PASSWORD,
+    totpSecret: TOTP,
+    readOnly: false,
+    tools: table,
+    icons: [{ path: "/icon-192.png", type: "image/png", sizes: ["192x192"], body }],
+    log: () => {},
+  });
+  const picture = await ask(kit, "/icon-192.png");
+  assert.equal(picture.status, 200);
+  assert.equal(picture.headers.get("content-type"), "image/png");
+  assert.equal(picture.headers.get("access-control-allow-origin"), null);
+  assert.deepEqual(new Uint8Array(await picture.arrayBuffer()), body);
+  assert.equal((await ask(kit, "/icon-192.png", { method: "POST" })).status, 404);
+  const welcome = await ask(kit, "/");
+  assert.match(await welcome.text(), /<img src="\/icon-192\.png"/);
+  assert.match(welcome.headers.get("content-security-policy") ?? "", /img-src 'self'/);
+  // The old refusal holds with an icon set: the MCP address still wants a token.
+  const refused = await ask(kit, "/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  assert.equal(refused.status, 401);
+  const { tokens } = await signIn(kit);
+  const client = await connect(kit, tokens.access_token);
+  assert.deepEqual(client.getServerVersion()?.icons, [{ src: `${PUBLIC}/icon-192.png`, mimeType: "image/png", sizes: ["192x192"] }]);
+  await client.close();
+  // A path that could stand in front of one of the sign-in's addresses is not an icon's.
+  await assert.rejects(
+    createKitServer({
+      name: "things", title: "Things", version: "0.0.1", publicUrl: PUBLIC, storePath: join(folder, "other.json"),
+      password: PASSWORD, totpSecret: TOTP, readOnly: false, tools: table,
+      icons: [{ path: "/token", type: "image/png", body }],
+    }),
+    /icon's path/,
+  );
+});
+
+test("a tool's answer can be a picture with its text, and data that only looks like one stays data", () => {
+  const blocks = [
+    { type: "text" as const, text: "One picture." },
+    { type: "image" as const, data: "iVBORw==", mimeType: "image/png" },
+  ];
+  assert.deepEqual(toolResult(toolContent(blocks)), { content: blocks });
+  // What a tool read from elsewhere and passes on cannot make itself content: it has no way to carry the mark.
+  const lookalike = JSON.parse(JSON.stringify({ ...toolContent(blocks) })) as Record<string, unknown>;
+  const answer = toolResult(lookalike);
+  assert.equal(answer.content.length, 1);
+  assert.equal(answer.content[0]?.type, "text");
 });

@@ -1,5 +1,5 @@
-export { createKitServer, assertEnforced, MCP_PATH, type KitServer, type KitServerOptions } from "./serve.js";
-export { tool, toolClasses, toolResult, toolError, registerTools, type ToolClass, type ToolContext, type ToolDefinition, } from "./tools.js";
+export { createKitServer, assertEnforced, MCP_PATH, type KitIcon, type KitServer, type KitServerOptions } from "./serve.js";
+export { tool, toolClasses, toolContent, toolResult, toolError, registerTools, type ToolClass, type ToolContent, type ToolContext, type ToolDefinition, } from "./tools.js";
 export { codeModeTools, searchCatalog, type CatalogEntry, type CodeModeOptions } from "./codemode/index.js";
 export { ProcessSandbox, type Sandbox, type SandboxApi, type SandboxRun } from "./codemode/sandbox.js";
 export { DEFAULT_LIMITS, type SandboxLimits } from "./codemode/protocol.js";

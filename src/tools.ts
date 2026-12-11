@@ -39,8 +39,27 @@ export function toolClasses(table: readonly ToolDefinition[]): Record<string, To
   return Object.fromEntries(table.map((one) => [one.name, one.class]));
 }
 
+/** Marks an answer that is already content blocks. A symbol, so that no data a tool passes on can carry it. */
+const READY = Symbol("content blocks");
+
+/** An answer that is more than text, such as a picture a model looks at: see `toolContent`. */
+export interface ToolContent {
+  [READY]: true;
+  content: CallToolResult["content"];
+}
+
+/**
+ * For a tool whose answer is not only text: a picture as an `image` block, with the text that goes
+ * with it. `run` returns this in place of data, and the blocks go to the client as they are.
+ */
+export function toolContent(content: CallToolResult["content"]): ToolContent {
+  return { [READY]: true, content };
+}
+
 /** What a tool's answer becomes on the wire: text a model reads, and the same as structured content when it is an object. */
 export function toolResult(value: unknown): CallToolResult {
+  if (value !== null && typeof value === "object" && (value as Partial<ToolContent>)[READY] === true)
+    return { content: (value as ToolContent).content };
   if (typeof value === "string") return { content: [{ type: "text", text: value }] };
   const text = JSON.stringify(value, null, 2) ?? "null";
   return value !== null && typeof value === "object" && !Array.isArray(value)
