@@ -9,6 +9,17 @@
 import { fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_LIMITS } from "./protocol.js";
+/** Whether what the child sent has the shape of one of its messages. The child runs a stranger's script, so it is not taken on trust. */
+function isFromSandbox(message) {
+    if (message === null || typeof message !== "object")
+        return false;
+    const one = message;
+    if (one.type === "call")
+        return typeof one.id === "number" && typeof one.namespace === "string" && typeof one.name === "string" && Array.isArray(one.args);
+    if (one.type === "done")
+        return Array.isArray(one.logs) && one.logs.every((line) => typeof line === "string") && (one.ok === true || (one.ok === false && typeof one.error === "string"));
+    return false;
+}
 export class ProcessSandbox {
     entry;
     execArgv;
@@ -45,7 +56,9 @@ export class ProcessSandbox {
                 if (!over && child.connected)
                     child.send(message);
             };
-            child.on("message", (message) => {
+            // What the child sends is checked before it is used, and nothing in here may throw: an exception in
+            // this handler would end the server's process, and with it every other request.
+            const receive = (message) => {
                 if (message.type === "done") {
                     finish(message.ok ? { ok: true, result: message.result, logs: message.logs } : { ok: false, error: message.error, logs: message.logs });
                     return;
@@ -62,10 +75,24 @@ export class ProcessSandbox {
                 const fn = namespace && Object.hasOwn(namespace, message.name) ? namespace[message.name] : undefined;
                 if (!fn)
                     return refuse(`There is no ${message.namespace}.${message.name}`);
-                fn(...message.args).then((value) => {
+                // Called inside a promise: a function that throws before it returns one, as a check of its
+                // arguments does, is a refusal the script sees like any other.
+                Promise.resolve()
+                    .then(() => fn(...message.args))
+                    .then((value) => {
                     calls.push({ call: label, ok: true });
                     say({ type: "answer", id: message.id, ok: true, value: value === undefined ? null : value });
                 }, (error) => refuse(error instanceof Error ? error.message : String(error)));
+            };
+            child.on("message", (message) => {
+                if (!isFromSandbox(message))
+                    return finish({ ok: false, error: "The sandbox sent what is not a message, so the script was stopped", logs: [] });
+                try {
+                    receive(message);
+                }
+                catch (error) {
+                    finish({ ok: false, error: `The script was stopped: ${error instanceof Error ? error.message : String(error)}`, logs: [] });
+                }
             });
             child.on("error", (error) => finish({ ok: false, error: `The sandbox could not start: ${error.message}`, logs: [] }));
             child.on("exit", (code, signal) => finish({ ok: false, error: `The sandbox ended before the script did (${signal ?? `code ${code}`}), usually because it ran out of memory`, logs: [] }));
