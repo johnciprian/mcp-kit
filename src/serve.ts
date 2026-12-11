@@ -44,9 +44,25 @@ export interface KitServerOptions {
   grants?: string;
   /** Anything else a server registers: resources, prompts, a skill. Called for every request's server. */
   extend?: (server: McpServer) => void;
+  /**
+   * The server's pictures, as a client shows them beside its name. Each is answered at its path
+   * without a sign-in, since a client fetches it before anyone has signed in, and named to clients
+   * by its address on the public origin. The first one is the welcome page's.
+   */
+  icons?: readonly KitIcon[];
   /** Where an authorization code may be sent. Without it, Claude's connector callbacks. */
   redirectUris?: readonly string[];
   log?: (line: string) => void;
+}
+
+export interface KitIcon {
+  /** Where it is answered, such as "/icon-192.png". */
+  path: string;
+  /** Its media type, such as "image/png". */
+  type: string;
+  /** Its sizes as a client reads them, such as ["192x192"]. */
+  sizes?: string[];
+  body: Uint8Array;
 }
 
 export interface KitServer {
@@ -78,9 +94,24 @@ export async function createKitServer(options: KitServerOptions): Promise<KitSer
       ? `read what ${options.title} holds. This server is read-only, so it cannot change anything.`
       : `read what ${options.title} holds, and change it: ${writes.map((one) => one.title.toLowerCase()).join(", ")}.`);
 
+  const icons = options.icons ?? [];
+  for (const icon of icons) {
+    // A picture is answered before the sign-in's addresses are looked at, so it may not take one of theirs.
+    if (!/^\/[a-z0-9][a-z0-9._-]*\.(png|svg|ico|jpg|webp)$/i.test(icon.path))
+      throw new Error(`An icon's path is one file name with a picture's ending, such as /icon-192.png, not "${icon.path}".`);
+  }
+  const advertised = icons.map((icon) => ({
+    src: new URL(icon.path, issuer).href,
+    mimeType: icon.type,
+    ...(icon.sizes ? { sizes: icon.sizes } : {}),
+  }));
+
   let toolNames: string[] = [];
   const build = (auth?: AuthInfo) => {
-    const server = new McpServer({ name: options.name, title: options.title, version: options.version }, { instructions: options.instructions });
+    const server = new McpServer(
+      { name: options.name, title: options.title, version: options.version, ...(advertised.length > 0 ? { icons: advertised } : {}) },
+      { instructions: options.instructions },
+    );
     toolNames = registerTools(server, options.tools, { readOnly: options.readOnly, context: { auth } });
     options.extend?.(server);
     return server;
@@ -133,10 +164,16 @@ export async function createKitServer(options: KitServerOptions): Promise<KitSer
       if ("refusal" in checked) return checked.refusal;
       return mcp.fetch(request, { authInfo: checked.auth });
     }
+    const icon = request.method === "GET" ? icons.find((one) => one.path === url.pathname) : undefined;
+    if (icon)
+      return new Response(new Blob([icon.body as Uint8Array<ArrayBuffer>]), { headers: { "content-type": icon.type, "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" } });
     const answered = await signIn(request);
     if (answered) return answered;
     if (url.pathname === "/" && request.method === "GET")
-      return new Response(welcomePage({ title: options.title, connectorUrl: resource.href }), { headers: PAGE_HEADERS });
+      return new Response(welcomePage({ title: options.title, connectorUrl: resource.href, icon: icons[0]?.path }), {
+        // The page may load the server's own picture and nothing else.
+        headers: icons.length > 0 ? { ...PAGE_HEADERS, "content-security-policy": `${PAGE_HEADERS["content-security-policy"]}; img-src 'self'` } : PAGE_HEADERS,
+      });
     if (url.pathname === "/health" && request.method === "GET") return Response.json({ ok: true });
     return Response.json({ error: "not_found" }, { status: 404 });
   };

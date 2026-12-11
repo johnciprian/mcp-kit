@@ -31,9 +31,20 @@ export async function createKitServer(options) {
         (options.readOnly || writes.length === 0
             ? `read what ${options.title} holds. This server is read-only, so it cannot change anything.`
             : `read what ${options.title} holds, and change it: ${writes.map((one) => one.title.toLowerCase()).join(", ")}.`);
+    const icons = options.icons ?? [];
+    for (const icon of icons) {
+        // A picture is answered before the sign-in's addresses are looked at, so it may not take one of theirs.
+        if (!/^\/[a-z0-9][a-z0-9._-]*\.(png|svg|ico|jpg|webp)$/i.test(icon.path))
+            throw new Error(`An icon's path is one file name with a picture's ending, such as /icon-192.png, not "${icon.path}".`);
+    }
+    const advertised = icons.map((icon) => ({
+        src: new URL(icon.path, issuer).href,
+        mimeType: icon.type,
+        ...(icon.sizes ? { sizes: icon.sizes } : {}),
+    }));
     let toolNames = [];
     const build = (auth) => {
-        const server = new McpServer({ name: options.name, title: options.title, version: options.version }, { instructions: options.instructions });
+        const server = new McpServer({ name: options.name, title: options.title, version: options.version, ...(advertised.length > 0 ? { icons: advertised } : {}) }, { instructions: options.instructions });
         toolNames = registerTools(server, options.tools, { readOnly: options.readOnly, context: { auth } });
         options.extend?.(server);
         return server;
@@ -89,11 +100,17 @@ export async function createKitServer(options) {
                 return checked.refusal;
             return mcp.fetch(request, { authInfo: checked.auth });
         }
+        const icon = request.method === "GET" ? icons.find((one) => one.path === url.pathname) : undefined;
+        if (icon)
+            return new Response(new Blob([icon.body]), { headers: { "content-type": icon.type, "cache-control": "public, max-age=86400", "x-content-type-options": "nosniff" } });
         const answered = await signIn(request);
         if (answered)
             return answered;
         if (url.pathname === "/" && request.method === "GET")
-            return new Response(welcomePage({ title: options.title, connectorUrl: resource.href }), { headers: PAGE_HEADERS });
+            return new Response(welcomePage({ title: options.title, connectorUrl: resource.href, icon: icons[0]?.path }), {
+                // The page may load the server's own picture and nothing else.
+                headers: icons.length > 0 ? { ...PAGE_HEADERS, "content-security-policy": `${PAGE_HEADERS["content-security-policy"]}; img-src 'self'` } : PAGE_HEADERS,
+            });
         if (url.pathname === "/health" && request.method === "GET")
             return Response.json({ ok: true });
         return Response.json({ error: "not_found" }, { status: 404 });

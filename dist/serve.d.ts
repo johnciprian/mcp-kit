@@ -29,9 +29,24 @@ export interface KitServerOptions {
     grants?: string;
     /** Anything else a server registers: resources, prompts, a skill. Called for every request's server. */
     extend?: (server: McpServer) => void;
+    /**
+     * The server's pictures, as a client shows them beside its name. Each is answered at its path
+     * without a sign-in, since a client fetches it before anyone has signed in, and named to clients
+     * by its address on the public origin. The first one is the welcome page's.
+     */
+    icons?: readonly KitIcon[];
     /** Where an authorization code may be sent. Without it, Claude's connector callbacks. */
     redirectUris?: readonly string[];
     log?: (line: string) => void;
+}
+export interface KitIcon {
+    /** Where it is answered, such as "/icon-192.png". */
+    path: string;
+    /** Its media type, such as "image/png". */
+    type: string;
+    /** Its sizes as a client reads them, such as ["192x192"]. */
+    sizes?: string[];
+    body: Uint8Array;
 }
 export interface KitServer {
     /** One request. `remoteAddress` is the connection's, for when no proxy header names the caller. */
