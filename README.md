@@ -13,12 +13,12 @@ It started as the parts of the iCloud Mail server (`johnciprian/icloud-mcp`) tha
 | **The tool table** (`tool`, `registerTools`) | Every tool is classed `read` or `write` in one table. A tool answers with data, or with `toolContent` when the answer is a picture. A read-only server does not register its write tools. A client shows the classes apart, so reads can be allowed and writes asked about each time. |
 | **The start-up guard** (`assertEnforced`, inside `start`) | After it listens, the server sends itself a request without a token and stops unless it is refused with 401. It has already caught one real hole while this library was written (see `serve.ts`). |
 | **Code mode** (`codeModeTools`) | Two tools in place of many: `<prefix>_search` finds what the server can tell, `<prefix>_execute` runs a short script against it. Not part of MCP: to a client they are two ordinary tools. Give it functions that only read. |
-| **The sandbox** (`ProcessSandbox`) | A script runs in QuickJS (quickjs-ng, WebAssembly) inside a second process that is started with an empty environment for that one script. The script has no network, no files and no modules. Each call it makes is a message to the server's process, which holds the key, checks the name against the table, counts and logs it. Limits: 30 seconds, 128 MB, 50 calls, 256 KB of result. `Sandbox` is an interface, so the engine can be replaced. |
+| **The sandbox** (`RemoteSandbox`, `ProcessSandbox`) | A script runs in QuickJS (quickjs-ng, WebAssembly), in a process of its own that is started with an empty environment for that one script. The script has no network, no files and no modules. Each call it makes is a message to the server's process, which holds the key, checks the name against the table, counts and logs it. Limits: 30 seconds, 128 MB, 50 calls, 256 KB of result. `RemoteSandbox` runs it in the sandbox server, a container of its own that every server on a machine shares (below); `ProcessSandbox` runs it inside the server's own container, which is for tests and for a server that holds nothing. `Sandbox` is an interface, so the engine can be replaced. |
 
 ## A server in thirty lines
 
 ```ts
-import { codeModeTools, createKitServer, ProcessSandbox, tool } from "@johnciprian/mcp-kit";
+import { codeModeTools, createKitServer, RemoteSandbox, tool } from "@johnciprian/mcp-kit";
 import { z } from "zod";
 
 const kit = await createKitServer({
@@ -37,7 +37,7 @@ const kit = await createKitServer({
       usage: 'Call `await things.get(path)`.',
       api: { things: { get: async (path) => read(String(path)) } },
       catalog: [{ name: "GET /things", summary: "Every thing with its state." }],
-      sandbox: new ProcessSandbox(),
+      sandbox: new RemoteSandbox({ host: "mcp-sandbox" }),
     }),
     tool({
       name: "things_close",
@@ -67,6 +67,32 @@ A server names the library by a commit of this repository, so that it changes on
 - A tool's error says what a model can do about it.
 - The process listens inside a container and publishes no port; a tunnel reaches it by the container's name.
 - The sign-ins file is on a volume. Deleting it signs every client out.
+
+## Who is signed in
+
+A sign-in lasts ninety days at most, however often it is refreshed. A server started with a new password or a new authenticator secret ends every sign-in the old ones let in. A login that succeeds is a line in the log, and `onSignIn` is told, for a server that tells its owner.
+
+Give the server `adminSocket: "/tmp/mcp-admin.sock"` and the owner sees and ends sign-ins where the server runs, as the server's user. The socket is a file with mode 0600; no address of the server leads to it.
+
+```bash
+docker exec <container> node node_modules/@johnciprian/mcp-kit/dist/cli/sign-ins.js list --socket /tmp/mcp-admin.sock
+docker exec <container> node node_modules/@johnciprian/mcp-kit/dist/cli/sign-ins.js end <id> --socket /tmp/mcp-admin.sock
+docker exec <container> node node_modules/@johnciprian/mcp-kit/dist/cli/sign-ins.js end-all --socket /tmp/mcp-admin.sock
+```
+
+## The sandbox server
+
+A process of a server's own user can read that server's environment and files, whatever it was started with. So a script that got out of the engine must not be in the server's container at all. `sandbox/compose.yml` starts one sandbox server for the machine: a container with no secret, no volume, a network that leads nowhere, a read-only file system, no capability, and limits of memory and processes. Every script still gets a process of its own, so servers do not wait for each other; `SANDBOX_MAX_RUNNING` (8) says how many run at once for all of them together.
+
+```bash
+docker compose -f sandbox/compose.yml up -d --build      # once on the machine, from a checkout of this repository
+```
+
+A server joins the network `mcp-sandbox` as an external one and uses `new RemoteSandbox({ host: "mcp-sandbox" })`. What sharing means: a script that got out would be beside the scripts of the other servers and could see what they read at that moment, never a key or a sign-in, because the sandbox has none.
+
+## Limits
+
+A request to the sign-in's addresses is refused past 16 KB, before it is read. Give a server's container a memory limit and a limit of processes as well.
 
 ## Working on it
 

@@ -4,6 +4,9 @@
  *
  * A server gives its name, its tools and its settings, and gets something to listen with.
  */
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { chmodSync, rmSync } from "node:fs";
+import { createServer as createSocketServer, type Server as SocketServer } from "node:net";
 import { serve as listen, type ServerType } from "@hono/node-server";
 import {
   type AuthInfo,
@@ -14,7 +17,7 @@ import {
   McpServer,
   verifyBearerToken,
 } from "@modelcontextprotocol/server";
-import { AuthorizationServer } from "./signin/authorization.js";
+import { AuthorizationServer, type SignIn } from "./signin/authorization.js";
 import { createLogin } from "./signin/login.js";
 import { PAGE_HEADERS, welcomePage } from "./signin/page.js";
 import { signInRoutes } from "./signin/routes.js";
@@ -53,6 +56,21 @@ export interface KitServerOptions {
   /** Where an authorization code may be sent. Without it, Claude's connector callbacks. */
   redirectUris?: readonly string[];
   log?: (line: string) => void;
+  /** Told when someone signed in, after the log has it. For a server that tells its owner. */
+  onSignIn?: (signIn: { client: string; address: string | undefined }) => void;
+  /**
+   * A socket file the owner's program reaches the sign-ins through (`mcp-kit-sign-ins`: list them, end
+   * one, end all). Only the user the server runs as can open it, and no address of the server leads
+   * to it. Without it there is none.
+   */
+  adminSocket?: string;
+}
+
+/** The sign-ins, for the owner: what `mcp-kit-sign-ins` shows and does. */
+export interface SignIns {
+  list: () => SignIn[];
+  end: (id: string) => Promise<boolean>;
+  endAll: () => Promise<number>;
 }
 
 export interface KitIcon {
@@ -70,6 +88,7 @@ export interface KitServer {
   fetch: (request: Request, remoteAddress?: string) => Promise<Response>;
   /** The tools this server registers, after `readOnly`. */
   toolNames: string[];
+  signIns: SignIns;
   /** Listens, and proves that the MCP address refuses a request without a token before it resolves. */
   start: (bind: { port: number; hostname: string }) => Promise<ServerType>;
 }
@@ -85,6 +104,21 @@ export async function createKitServer(options: KitServerOptions): Promise<KitSer
   const resource = new URL(MCP_PATH, issuer);
   const store = await SignInStore.open(options.storePath);
   const authorization = new AuthorizationServer({ store, resource, redirectUris: options.redirectUris });
+  // New login secrets end what the old ones let in: whoever changes a password does it to lock someone out.
+  const salt = store.state.secrets?.salt ?? randomBytes(16).toString("hex");
+  const secrets = scryptSync(`${options.password}\0${options.totpSecret.replace(/[\s=]/g, "").toUpperCase()}`, salt, 32);
+  const known = store.state.secrets;
+  if (known === undefined || !timingSafeEqual(Buffer.from(known.hash, "hex"), secrets)) {
+    const ended = known === undefined ? 0 : await authorization.endAllSignIns();
+    store.state.secrets = { salt, hash: secrets.toString("hex") };
+    await store.save();
+    if (known !== undefined) log(`the login's password or authenticator secret changed: ${ended} sign-ins ended`);
+  }
+  const signIns: SignIns = {
+    list: () => authorization.signIns(),
+    end: (id) => authorization.endSignIn(id),
+    endAll: () => authorization.endAllSignIns(),
+  };
   const login = createLogin({ store, password: options.password, totpSecret: options.totpSecret, log });
 
   const writes = options.tools.filter((one) => one.class === "write");
@@ -149,7 +183,20 @@ export async function createKitServer(options: KitServerOptions): Promise<KitSer
     const forwarded = request.headers.get("x-forwarded-for")?.split(",").pop()?.trim();
     return forwarded || addresses.get(request);
   };
-  const signIn = signInRoutes({ authorization, login, issuer, resource, title: options.title, grants, addressOf });
+  const signIn = signInRoutes({
+    authorization,
+    login,
+    issuer,
+    resource,
+    title: options.title,
+    grants,
+    addressOf,
+    onSignIn: (who) => {
+      // The name is the client's own word for itself, so it is quoted and cut.
+      log(`signed in: ${JSON.stringify(who.client.slice(0, 80))} from ${who.address ?? "unknown"}`);
+      options.onSignIn?.(who);
+    },
+  });
   const allowedHosts = [issuer.hostname, "localhost", "127.0.0.1"];
 
   const fetch = async (request: Request, remoteAddress?: string): Promise<Response> => {
@@ -183,6 +230,7 @@ export async function createKitServer(options: KitServerOptions): Promise<KitSer
     get toolNames() {
       return toolNames;
     },
+    signIns,
     start: async (bind) => {
       const server = await new Promise<ServerType>((resolve) => {
         const started = listen(
@@ -201,10 +249,66 @@ export async function createKitServer(options: KitServerOptions): Promise<KitSer
         server.close();
         throw error;
       }
+      if (options.adminSocket) {
+        const admin = await listenForOwner(options.adminSocket, signIns, log);
+        server.on("close", () => admin.close());
+      }
       log(`ready on ${bind.hostname}:${bind.port} as ${resource.href}, sign-in enforcing, ${options.readOnly ? "read-only" : "reads and writes"}, ${toolNames.length} tools`);
       return server;
     },
   };
+}
+
+/**
+ * The owner's door to the sign-ins: a socket file, one line of JSON in, one line out. It is a file of
+ * the server's own user with mode 0600, so it is reached from inside the machine by that user and by
+ * nobody over the network.
+ */
+async function listenForOwner(path: string, signIns: SignIns, log: (line: string) => void): Promise<SocketServer> {
+  rmSync(path, { force: true });
+  const server = createSocketServer((socket) => {
+    let text = "";
+    socket.setEncoding("utf8");
+    socket.on("error", () => undefined);
+    socket.on("data", (chunk: string) => {
+      text += chunk;
+      if (text.length > 4096) return socket.destroy();
+      const end = text.indexOf("\n");
+      if (end === -1) return;
+      const line = text.slice(0, end);
+      text = "";
+      void (async () => {
+        let answer: unknown;
+        try {
+          const asked = JSON.parse(line) as { command?: unknown; id?: unknown };
+          if (asked.command === "list") answer = { signIns: signIns.list() };
+          else if (asked.command === "end" && typeof asked.id === "string") {
+            const ended = await signIns.end(asked.id);
+            if (ended) log(`sign-in ${asked.id} ended by the owner`);
+            answer = { ended };
+          } else if (asked.command === "end-all") {
+            const ended = await signIns.endAll();
+            log(`all ${ended} sign-ins ended by the owner`);
+            answer = { ended };
+          } else answer = { error: "The commands are list, end with an id, and end-all" };
+        } catch (error) {
+          answer = { error: error instanceof Error ? error.message : String(error) };
+        }
+        socket.end(`${JSON.stringify(answer)}\n`);
+      })();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    // The mask closes the file to everyone else from the moment it exists.
+    const before = process.umask(0o177);
+    server.listen(path, () => {
+      process.umask(before);
+      chmodSync(path, 0o600);
+      resolve();
+    });
+  });
+  return server;
 }
 
 /**

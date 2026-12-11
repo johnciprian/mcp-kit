@@ -32,6 +32,8 @@ export interface StoredCode {
   redirectUri: string;
   scopes: string[];
   resource?: string;
+  /** The network address the login came from, kept for the list of sign-ins. */
+  address?: string;
   /** Seconds since the epoch, like every other expiry here. */
   expiresAt: number;
 }
@@ -46,6 +48,17 @@ export interface StoredToken {
    * tokens each refresh rotates into, so a revocation ends the whole sign-in.
    */
   grant: string;
+}
+
+/** One sign-in: what the owner sees in the list, and what its tokens' `grant` names. */
+export interface StoredGrant {
+  clientId: string;
+  /** Seconds since the epoch. A sign-in ends a fixed time after this, however often it is refreshed. */
+  createdAt: number;
+  /** When a token of it was last accepted. Written with the next change, not with every request. */
+  lastUsedAt: number;
+  /** The network address the login came from. */
+  address?: string;
 }
 
 /** A refresh token that was rotated away, remembered so that a second use is recognised. */
@@ -82,6 +95,13 @@ export interface StoreState {
   accessTokens: Record<string, StoredToken>;
   refreshTokens: Record<string, StoredToken>;
   spentRefreshTokens: Record<string, SpentToken>;
+  /** Keyed by the grant's id. */
+  grants: Record<string, StoredGrant>;
+  /**
+   * What the login's password and authenticator secret come to, salted and stretched, so that a server
+   * started with new ones knows it and ends every sign-in the old ones let in. Not the secrets.
+   */
+  secrets?: { salt: string; hash: string };
   login: LoginState;
 }
 
@@ -92,6 +112,7 @@ function emptyState(): StoreState {
     accessTokens: {},
     refreshTokens: {},
     spentRefreshTokens: {},
+    grants: {},
     login: { failures: 0, lockouts: 0, lockedUntil: 0, lastTotpStep: 0, addresses: {} },
   };
 }

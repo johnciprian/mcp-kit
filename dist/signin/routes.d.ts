@@ -14,7 +14,20 @@ export interface SignInRoutesOptions {
     addressOf: (request: Request) => string | undefined;
     /** Requests one address may make to the sign-in's addresses in a minute. */
     perMinute?: number;
+    /** Told when a login succeeded, with the client's own name for itself and where the login came from. */
+    onSignIn?: (signIn: {
+        client: string;
+        address: string | undefined;
+    }) => void;
 }
+/** The most a request to the sign-in's addresses may carry. Nothing a client sends here is near it. */
+export declare const MAX_BODY_BYTES: number;
+/**
+ * A request's body as text, refused once it is over the limit: by the length it announces before a
+ * byte is read, and by counting while reading, for one that announces none or lies. These addresses
+ * answer without a token, so a body is never read whole first and measured after.
+ */
+export declare function limitedBody(request: Request, limit?: number): Promise<string>;
 /** The discovery documents (RFC 8414 and RFC 9728). */
 export declare function discovery(options: Pick<SignInRoutesOptions, "issuer" | "resource" | "title">): {
     authorizationServer: {

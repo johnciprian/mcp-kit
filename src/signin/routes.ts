@@ -26,6 +26,41 @@ export interface SignInRoutesOptions {
   addressOf: (request: Request) => string | undefined;
   /** Requests one address may make to the sign-in's addresses in a minute. */
   perMinute?: number;
+  /** Told when a login succeeded, with the client's own name for itself and where the login came from. */
+  onSignIn?: (signIn: { client: string; address: string | undefined }) => void;
+}
+
+/** The most a request to the sign-in's addresses may carry. Nothing a client sends here is near it. */
+export const MAX_BODY_BYTES = 16 * 1024;
+
+/**
+ * A request's body as text, refused once it is over the limit: by the length it announces before a
+ * byte is read, and by counting while reading, for one that announces none or lies. These addresses
+ * answer without a token, so a body is never read whole first and measured after.
+ */
+export async function limitedBody(request: Request, limit = MAX_BODY_BYTES): Promise<string> {
+  const tooLarge = () => new OAuthError(OAuthErrorCode.InvalidRequest, "The request is too large");
+  const announced = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(announced) && announced > limit) {
+    await request.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
 }
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
@@ -94,9 +129,7 @@ export function signInRoutes(options: SignInRoutesOptions): (request: Request) =
     const type = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
     if (type !== "application/x-www-form-urlencoded")
       throw new OAuthError(OAuthErrorCode.InvalidRequest, "Send application/x-www-form-urlencoded");
-    const text = await request.text();
-    if (text.length > 16 * 1024) throw new OAuthError(OAuthErrorCode.InvalidRequest, "The request is too large");
-    return new URLSearchParams(text);
+    return new URLSearchParams(await limitedBody(request));
   };
 
   const clientOf = async (id: string | null): Promise<StoredClient> => {
@@ -136,6 +169,7 @@ export function signInRoutes(options: SignInRoutesOptions): (request: Request) =
       scopes: (params.get("scope") ?? "").split(" ").filter(Boolean),
       state: params.get("state") ?? undefined,
       resource,
+      address: options.addressOf(request),
     };
     const show = (status: number, error?: string) =>
       page(
@@ -165,6 +199,7 @@ export function signInRoutes(options: SignInRoutesOptions): (request: Request) =
       address: options.addressOf(request),
     });
     if (!ok) return show(401, "That didn't work. Check the password and the code, and try again.");
+    options.onSignIn?.({ client: client.name ?? "An app", address: asked.address });
     const target = new URL(redirectUri);
     target.searchParams.set("code", await authorization.issueCode(client, asked));
     if (asked.state !== undefined) target.searchParams.set("state", asked.state);
@@ -209,8 +244,7 @@ export function signInRoutes(options: SignInRoutesOptions): (request: Request) =
       }
 
       if (path === "/register") {
-        const text = await request.text();
-        if (text.length > 16 * 1024) throw new OAuthError(OAuthErrorCode.InvalidRequest, "The request is too large");
+        const text = await limitedBody(request);
         let body: { client_name?: unknown; redirect_uris?: unknown };
         try {
           body = JSON.parse(text);

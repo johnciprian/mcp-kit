@@ -21,6 +21,7 @@ function emptyState() {
         accessTokens: {},
         refreshTokens: {},
         spentRefreshTokens: {},
+        grants: {},
         login: { failures: 0, lockouts: 0, lockedUntil: 0, lastTotpStep: 0, addresses: {} },
     };
 }

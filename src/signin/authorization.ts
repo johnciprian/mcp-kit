@@ -16,6 +16,11 @@ export const CODE_TTL_SECONDS = 120;
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60;
 /** Each refresh rotates it, so an idle device signs in again after this. */
 export const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+/**
+ * How long a sign-in lasts at most, however often it is refreshed. Without it a sign-in that is used
+ * lives for ever, and a device nobody remembers stays signed in.
+ */
+export const GRANT_TTL_SECONDS = 90 * 24 * 60 * 60;
 /** Registration is open to anyone who can reach the server, so the number of clients is capped. */
 export const MAX_CLIENTS = 100;
 /**
@@ -44,6 +49,20 @@ export interface AuthorizationRequest {
   scopes: string[];
   state?: string;
   resource?: string;
+  /** The network address the login came from. */
+  address?: string;
+}
+
+/** A sign-in as the owner's list shows it. */
+export interface SignIn {
+  id: string;
+  /** The client's name as it gave it, which anyone can choose. */
+  client: string;
+  createdAt: number;
+  lastUsedAt: number;
+  /** When it ends by itself. */
+  endsAt: number;
+  address?: string;
 }
 
 export interface AuthorizationServerOptions {
@@ -77,6 +96,72 @@ export class AuthorizationServer {
     // long as the file lives.
     for (const client of Object.values(this.store.state.clients)) {
       if (!this.redirectsAllowed(client.redirectUris)) this.removeClient(client.clientId);
+    }
+    // A file from before sign-ins were recorded: each one that is alive gets its record now, and so its end.
+    const now = nowSeconds();
+    for (const table of [this.store.state.accessTokens, this.store.state.refreshTokens]) {
+      for (const token of Object.values(table)) {
+        if (token.expiresAt > now) this.store.state.grants[token.grant] ??= { clientId: token.clientId, createdAt: now, lastUsedAt: now };
+      }
+    }
+    this.sweepGrants();
+  }
+
+  /** The sign-ins that are alive, newest first. */
+  signIns(): SignIn[] {
+    this.sweepGrants();
+    return Object.entries(this.store.state.grants)
+      .map(([id, grant]) => ({
+        id,
+        client: this.store.state.clients[grant.clientId]?.name ?? "An app",
+        createdAt: grant.createdAt,
+        lastUsedAt: grant.lastUsedAt,
+        endsAt: grant.createdAt + GRANT_TTL_SECONDS,
+        address: grant.address,
+      }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  /** End one sign-in, named by its id or by the start of it when that names only one. False when it names none or several. */
+  async endSignIn(id: string): Promise<boolean> {
+    this.sweepGrants();
+    const named = Object.keys(this.store.state.grants).filter((grant) => grant === id || (id.length >= 6 && grant.startsWith(id)));
+    if (named.length !== 1 || named[0] === undefined) return false;
+    this.revokeGrant(named[0]);
+    await this.store.save();
+    return true;
+  }
+
+  /** End every sign-in. Answers with how many there were. */
+  async endAllSignIns(): Promise<number> {
+    this.sweepGrants();
+    const all = Object.keys(this.store.state.grants);
+    for (const grant of all) this.revokeGrant(grant);
+    const state = this.store.state;
+    state.codes = {};
+    state.accessTokens = {};
+    state.refreshTokens = {};
+    await this.store.save();
+    return all.length;
+  }
+
+  /** Whether a sign-in is still within its time. One that is not is ended here. */
+  private grantAlive(id: string): boolean {
+    const grant = this.store.state.grants[id];
+    if (grant !== undefined && grant.createdAt + GRANT_TTL_SECONDS > nowSeconds()) return true;
+    this.revokeGrant(id);
+    return false;
+  }
+
+  /** Forget the records of sign-ins that have no token left, or whose time is over. */
+  private sweepGrants(): void {
+    const now = nowSeconds();
+    const held = new Set<string>();
+    for (const table of [this.store.state.accessTokens, this.store.state.refreshTokens]) {
+      for (const token of Object.values(table)) if (token.expiresAt > now) held.add(token.grant);
+    }
+    for (const [id, grant] of Object.entries(this.store.state.grants)) {
+      if (!held.has(id) || grant.createdAt + GRANT_TTL_SECONDS <= now) this.revokeGrant(id);
     }
   }
 
@@ -158,6 +243,7 @@ export class AuthorizationServer {
       redirectUri: request.redirectUri,
       scopes: request.scopes,
       resource: request.resource,
+      address: request.address,
       expiresAt: nowSeconds() + CODE_TTL_SECONDS,
     };
     await this.store.save();
@@ -183,7 +269,10 @@ export class AuthorizationServer {
     if (input.redirectUri !== undefined && input.redirectUri !== code.redirectUri)
       throw invalid(OAuthErrorCode.InvalidGrant, "redirect_uri does not match the one the code was issued for");
     this.checkResource(input.resource);
-    return this.issueTokens(client.clientId, code.scopes, code.resource, randomUUID());
+    const grant = randomUUID();
+    const now = nowSeconds();
+    this.store.state.grants[grant] = { clientId: client.clientId, createdAt: now, lastUsedAt: now, address: code.address };
+    return this.issueTokens(client.clientId, code.scopes, code.resource, grant);
   }
 
   async exchangeRefreshToken(
@@ -202,6 +291,11 @@ export class AuthorizationServer {
     const stored = this.store.state.refreshTokens[key];
     if (stored === undefined || stored.clientId !== client.clientId || stored.expiresAt <= nowSeconds())
       throw invalid(OAuthErrorCode.InvalidGrant, "Invalid refresh token");
+    // A sign-in has an end that refreshing does not move.
+    if (!this.grantAlive(stored.grant)) {
+      await this.store.save();
+      throw invalid(OAuthErrorCode.InvalidGrant, "Invalid refresh token");
+    }
     // A refresh may narrow the scopes it was granted, never widen them.
     if (input.scopes !== undefined && !input.scopes.every((scope) => stored.scopes.includes(scope)))
       throw invalid(OAuthErrorCode.InvalidScope, "A refresh cannot add scopes the sign-in did not grant");
@@ -216,8 +310,11 @@ export class AuthorizationServer {
   /** The SDK's bearer check calls this for every request to the MCP address. */
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const stored = this.store.state.accessTokens[hashSecret(token)];
-    if (stored === undefined || stored.expiresAt <= nowSeconds())
+    if (stored === undefined || stored.expiresAt <= nowSeconds() || !this.grantAlive(stored.grant))
       throw invalid(OAuthErrorCode.InvalidToken, "Invalid or expired access token");
+    // In memory only: it reaches the file with the next change, so a request costs no write.
+    const grant = this.store.state.grants[stored.grant];
+    if (grant) grant.lastUsedAt = nowSeconds();
     return {
       token,
       clientId: stored.clientId,
@@ -268,7 +365,8 @@ export class AuthorizationServer {
       clientId,
       scopes,
       resource: audience,
-      expiresAt: now + REFRESH_TOKEN_TTL_SECONDS,
+      // Never past the end of the sign-in itself.
+      expiresAt: Math.min(now + REFRESH_TOKEN_TTL_SECONDS, (this.store.state.grants[grant]?.createdAt ?? now) + GRANT_TTL_SECONDS),
       grant,
     };
     await this.store.save();
@@ -287,6 +385,7 @@ export class AuthorizationServer {
         if (entry.grant === grant) delete table[key];
       }
     }
+    delete this.store.state.grants[grant];
     this.onGrantRevoked?.(grant);
   }
 
