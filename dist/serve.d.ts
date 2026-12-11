@@ -1,11 +1,6 @@
-/**
- * The frame of a server: one handler that answers the sign-in's addresses, a welcome page, and the
- * MCP address behind the bearer check, stateless, on the 2026-07-28 revision of MCP.
- *
- * A server gives its name, its tools and its settings, and gets something to listen with.
- */
 import { type ServerType } from "@hono/node-server";
 import { McpServer } from "@modelcontextprotocol/server";
+import { type SignIn } from "./signin/authorization.js";
 import { type ToolDefinition } from "./tools.js";
 export declare const MCP_PATH = "/mcp";
 export interface KitServerOptions {
@@ -38,6 +33,23 @@ export interface KitServerOptions {
     /** Where an authorization code may be sent. Without it, Claude's connector callbacks. */
     redirectUris?: readonly string[];
     log?: (line: string) => void;
+    /** Told when someone signed in, after the log has it. For a server that tells its owner. */
+    onSignIn?: (signIn: {
+        client: string;
+        address: string | undefined;
+    }) => void;
+    /**
+     * A socket file the owner's program reaches the sign-ins through (`mcp-kit-sign-ins`: list them, end
+     * one, end all). Only the user the server runs as can open it, and no address of the server leads
+     * to it. Without it there is none.
+     */
+    adminSocket?: string;
+}
+/** The sign-ins, for the owner: what `mcp-kit-sign-ins` shows and does. */
+export interface SignIns {
+    list: () => SignIn[];
+    end: (id: string) => Promise<boolean>;
+    endAll: () => Promise<number>;
 }
 export interface KitIcon {
     /** Where it is answered, such as "/icon-192.png". */
@@ -53,6 +65,7 @@ export interface KitServer {
     fetch: (request: Request, remoteAddress?: string) => Promise<Response>;
     /** The tools this server registers, after `readOnly`. */
     toolNames: string[];
+    signIns: SignIns;
     /** Listens, and proves that the MCP address refuses a request without a token before it resolves. */
     start: (bind: {
         port: number;

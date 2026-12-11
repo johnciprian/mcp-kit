@@ -14,12 +14,16 @@ import { newQuickJSWASMModuleFromVariant } from "quickjs-emscripten-core";
 const send = (message) => {
     process.send?.(message);
 };
-/** A host value as a value inside the engine. Through JSON: nothing but data crosses. */
+/**
+ * A host value as a value inside the engine. Through JSON: nothing but data crosses. Parsed by the
+ * engine's own JSON.parse and not as source text, where a key named `__proto__` would set an object's
+ * prototype instead of being data.
+ */
 function toHandle(context, value) {
     const text = JSON.stringify(value);
     if (text === undefined)
         return context.undefined;
-    const parsed = context.evalCode(`(${text})`);
+    const parsed = context.evalCode(`JSON.parse(${JSON.stringify(text)})`);
     if (parsed.error) {
         parsed.error.dispose();
         return context.undefined;

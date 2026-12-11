@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import { codeModeTools, createKitServer, decodeBase32, ProcessSandbox, tool, toolClasses, toolContent, toolResult, totpCode, type KitServer } from "../src/index.js";
+import { codeModeTools, createKitServer, decodeBase32, ProcessSandbox, RemoteSandbox, tool, toolClasses, toolContent, toolResult, totpCode, type KitServer } from "../src/index.js";
 
 const PUBLIC = "https://kit.test";
 const PASSWORD = "correct horse battery";
@@ -56,7 +58,11 @@ const table = [
   }),
 ];
 
-async function server(readOnly = false, folder = mkdtempSync(join(tmpdir(), "mcp-kit-"))) {
+const told: { client: string; address: string | undefined }[] = [];
+const alive = async (kit: KitServer, token: string) =>
+  (await ask(kit, "/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}" })).status !== 401;
+
+async function server(readOnly = false, folder = mkdtempSync(join(tmpdir(), "mcp-kit-")), more: { password?: string; adminSocket?: string } = {}) {
   const logs: string[] = [];
   const kit = await createKitServer({
     name: "things",
@@ -64,11 +70,13 @@ async function server(readOnly = false, folder = mkdtempSync(join(tmpdir(), "mcp
     version: "0.0.1",
     publicUrl: PUBLIC,
     storePath: join(folder, "sign-ins.json"),
-    password: PASSWORD,
+    password: more.password ?? PASSWORD,
     totpSecret: TOTP,
     readOnly,
     tools: table,
     log: (line) => logs.push(line),
+    onSignIn: (who) => told.push(who),
+    adminSocket: more.adminSocket,
   });
   return { kit, folder, logs };
 }
@@ -82,10 +90,11 @@ const post = (kit: KitServer, path: string, fields: Record<string, string>, addr
     { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() },
     address,
   );
-const code = () => totpCode(decodeBase32(TOTP), Math.floor(Date.now() / 30_000));
+/** The code of this time step, or of the next, which is accepted too and is what a second sign-in within one step needs. */
+const code = (ahead = 0) => totpCode(decodeBase32(TOTP), Math.floor(Date.now() / 30_000) + ahead);
 
 /** The whole sign-in as a connector does it. Answers with the tokens and the client. */
-async function signIn(kit: KitServer) {
+async function signIn(kit: KitServer, ahead = 0) {
   const registered = await ask(kit, "/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -108,7 +117,7 @@ async function signIn(kit: KitServer) {
   const html = await page.text();
   assert.match(html, /Sign in to Things/);
   assert.match(html, /returning to claude\.ai/);
-  const back = await post(kit, "/authorize", { ...request, login_password: PASSWORD, totp_code: code() });
+  const back = await post(kit, "/authorize", { ...request, login_password: PASSWORD, totp_code: code(ahead) });
   assert.equal(back.status, 302);
   const target = new URL(back.headers.get("location") ?? "");
   assert.equal(target.origin + target.pathname, REDIRECT);
@@ -352,6 +361,169 @@ test("a server that would start without a check in front of its address does not
   assert.equal((await call("Bearer made-up")).status, 401);
   assert.equal((await call(`Bearer ${tokens.access_token}`)).status, 200);
   real.close();
+});
+
+test("the owner sees who is signed in and ends one sign-in or all, and a sign-in is logged and told", async () => {
+  const { kit, logs } = await server();
+  told.length = 0;
+  const first = await signIn(kit);
+  const second = await signIn(kit, 1);
+  assert.deepEqual(told, [
+    { client: "Claude", address: "203.0.113.7" },
+    { client: "Claude", address: "203.0.113.7" },
+  ]);
+  assert.ok(logs.some((line) => line === 'signed in: "Claude" from 203.0.113.7'));
+  const list = kit.signIns.list();
+  assert.equal(list.length, 2);
+  assert.deepEqual([list[0]?.client, list[0]?.address], ["Claude", "203.0.113.7"]);
+  assert.equal((list[0]?.endsAt ?? 0) - (list[0]?.createdAt ?? 0), 90 * 24 * 60 * 60);
+  // An id that names none, or too little of one, ends nothing.
+  assert.equal(await kit.signIns.end("nothing-like-an-id"), false);
+  assert.equal(await kit.signIns.end(""), false);
+  const one = list.find((each) => each.id !== undefined) as { id: string };
+  assert.equal(await kit.signIns.end(one.id.slice(0, 8)), true);
+  assert.equal(kit.signIns.list().length, 1);
+  assert.deepEqual([await alive(kit, first.tokens.access_token), await alive(kit, second.tokens.access_token)].sort(), [false, true]);
+  assert.equal(await kit.signIns.endAll(), 1);
+  assert.equal(await alive(kit, first.tokens.access_token), false);
+  assert.equal(await alive(kit, second.tokens.access_token), false);
+  const refresh = await post(kit, "/token", { grant_type: "refresh_token", client_id: second.clientId, refresh_token: second.tokens.refresh_token });
+  assert.equal(refresh.status, 400);
+});
+
+test("a sign-in ends after ninety days however often it was refreshed, and one from an older file gets its record", async () => {
+  const { kit, folder } = await server();
+  const { clientId, tokens } = await signIn(kit);
+  const path = join(folder, "sign-ins.json");
+  const state = JSON.parse(readFileSync(path, "utf8")) as { grants: Record<string, { createdAt: number }> };
+  // A file from before sign-ins were recorded has none: the tokens in it stay good and get a record.
+  writeFileSync(path, JSON.stringify({ ...state, grants: {} }));
+  const older = await server(false, folder);
+  assert.equal(await alive(older.kit, tokens.access_token), true);
+  assert.equal(older.kit.signIns.list().length, 1);
+  // Ninety-one days on.
+  for (const grant of Object.values(state.grants)) grant.createdAt -= 91 * 24 * 60 * 60;
+  writeFileSync(path, JSON.stringify(state));
+  const later = await server(false, folder);
+  assert.equal(await alive(later.kit, tokens.access_token), false);
+  const refresh = await post(later.kit, "/token", { grant_type: "refresh_token", client_id: clientId, refresh_token: tokens.refresh_token });
+  assert.equal(refresh.status, 400);
+  assert.equal(later.kit.signIns.list().length, 0);
+});
+
+test("a new password ends every sign-in the old one let in, and the same password ends none", async () => {
+  const { kit, folder } = await server();
+  const { tokens } = await signIn(kit);
+  const same = await server(false, folder);
+  assert.equal(await alive(same.kit, tokens.access_token), true);
+  const changed = await server(false, folder, { password: "another long password" });
+  assert.equal(await alive(changed.kit, tokens.access_token), false);
+  assert.ok(changed.logs.some((line) => /password or authenticator secret changed: 1 sign-ins ended/.test(line)));
+  // Neither secret is in the file, in any form that reads as it.
+  const file = readFileSync(join(folder, "sign-ins.json"), "utf8");
+  assert.ok(!file.includes("another long password") && !file.includes(TOTP));
+});
+
+test("a request that is too large is refused before it is read", async () => {
+  const { kit } = await server();
+  const large = "a".repeat(1024 * 1024);
+  const announced = await ask(kit, "/register", { method: "POST", headers: { "content-type": "application/json", "content-length": String(large.length) }, body: large });
+  assert.equal(announced.status, 400);
+  // One that does not say how large it is: reading stops at the limit.
+  let sent = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      sent += 1;
+      if (sent > 1000) return controller.close();
+      controller.enqueue(new TextEncoder().encode("a".repeat(1024)));
+    },
+  });
+  const streamed = await ask(kit, "/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: stream, duplex: "half" } as RequestInit);
+  assert.equal(streamed.status, 400);
+  assert.ok(sent < 100, `read ${sent} KB of a body whose limit is 16`);
+});
+
+test("the owner's program lists and ends sign-ins through a socket only the server's user can open", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "mcp-kit-"));
+  const socket = join(folder, "admin.sock");
+  const { kit, logs } = await server(false, folder, { adminSocket: socket });
+  const listening = await kit.start({ port: 18731, hostname: "127.0.0.1" });
+  try {
+    assert.equal(statSync(socket).mode & 0o777, 0o600);
+    const { tokens } = await signIn(kit);
+    const program = (...args: string[]) =>
+      promisify(execFile)(process.execPath, ["--import", "tsx", new URL("../src/cli/sign-ins.ts", import.meta.url).pathname, ...args, "--socket", socket]);
+    const listed = await program("list");
+    assert.match(listed.stdout, /^[0-9a-f]{8}  "Claude"  signed in .* from 203\.0\.113\.7, last used .*, ends /);
+    const id = listed.stdout.slice(0, 8);
+    assert.match((await program("end", id)).stdout, /Ended\./);
+    assert.equal(await alive(kit, tokens.access_token), false);
+    assert.match((await program("list")).stdout, /Nobody is signed in/);
+    assert.ok(logs.some((line) => line === `sign-in ${id} ended by the owner`));
+    const wrong = await program("end", "ffffffff").catch((error: { stderr: string }) => error);
+    assert.match((wrong as { stderr: string }).stderr, /No one sign-in is named/);
+  } finally {
+    listening.close();
+  }
+});
+
+test("an answer is data whatever its keys are called, and only so many scripts run at once", async () => {
+  const api = { things: { get: async () => JSON.parse('{"__proto__": {"polluted": true}, "a": 1}') as unknown } };
+  const proto = await sandbox.run('const got = await things.get(); return [Object.keys(got).sort().join(), got.polluted === undefined, ({}).polluted === undefined]', api);
+  assert.deepEqual(proto.result, ["__proto__,a", true, true]);
+  const one = new ProcessSandbox({ entry: new URL("../src/codemode/sandbox-process.ts", import.meta.url).pathname, execArgv: ["--import", "tsx"], maxRunning: 1 });
+  const [first, second] = await Promise.all([one.run("return 1", {}), one.run("return 2", {})]);
+  assert.deepEqual([first.ok, second.ok], [true, false]);
+  assert.match(second.error ?? "", /1 scripts are running already/);
+  assert.equal((await one.run("return 3", {})).result, 3);
+});
+
+test("a script runs the same in a sandbox server, which is another process and may be another container", async () => {
+  const port = 18732;
+  const serving = spawn(process.execPath, ["--import", "tsx", new URL("../src/codemode/sandbox-server.ts", import.meta.url).pathname], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      SANDBOX_PORT: String(port),
+      SANDBOX_MAX_RUNNING: "1",
+      SANDBOX_ENTRY: new URL("../src/codemode/sandbox-process.ts", import.meta.url).pathname,
+      SANDBOX_EXEC_ARGV: "--import tsx",
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    await new Promise<void>((resolve) => serving.stdout.on("data", (chunk: Buffer) => /ready on/.test(String(chunk)) && resolve()));
+    const remote = new RemoteSandbox({ host: "127.0.0.1", port });
+    const api = {
+      things: {
+        get: ((path: unknown) => {
+          if (typeof path !== "string" || !path.startsWith("/")) throw new Error("An address starts with one slash");
+          return Promise.resolve(things);
+        }) as (...args: unknown[]) => Promise<unknown>,
+      },
+    };
+    const counted = await remote.run('const all = await things.get("/things"); console.log("seen", all.length); return all.filter((t) => t.state === "open").length', api);
+    assert.deepEqual([counted.ok, counted.result, counted.logs], [true, 2, ["seen 3"]]);
+    assert.deepEqual(counted.calls, [{ call: 'things.get("/things")', ok: true }]);
+    const inside = await remote.run("return [typeof process, typeof require, typeof fetch, typeof __call].join()", api);
+    assert.equal(inside.result, "undefined,undefined,undefined,undefined");
+    const refused = await remote.run('return await things.get("things")', api);
+    assert.match(refused.error ?? "", /An address starts with one slash/);
+    const loop = await remote.run("while (true) {}", api, { timeoutMs: 300 });
+    assert.deepEqual([loop.ok, loop.error], [false, "The script ran out of time"]);
+    const many = await remote.run("for (let i = 0; i < 5; i++) await things.get('/' + i); return 1", api, { maxCalls: 3 });
+    assert.match(many.error ?? "", /may make 3 calls/);
+    // It says how many run at once: one here, so a second is told to try again, and the next after it runs.
+    const [first, second] = await Promise.all([remote.run("await things.get('/a'); return 1", api), remote.run("return 2", api)]);
+    assert.deepEqual([first.result, second.ok], [1, false]);
+    assert.match(second.error ?? "", /1 scripts are running already/);
+    assert.equal((await remote.run("return 3", api)).result, 3);
+  } finally {
+    serving.kill("SIGKILL");
+  }
+  // A sandbox that is not there is an error a model can act on, not a server that stops.
+  const gone = await new RemoteSandbox({ host: "127.0.0.1", port: 18733 }).run("return 1", {});
+  assert.equal(gone.ok, false);
+  assert.match(gone.error ?? "", /The sandbox does not answer/);
 });
 
 test("a server's icon is answered without a sign-in, named to a client, and opens nothing else", async () => {

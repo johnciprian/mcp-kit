@@ -1,0 +1,35 @@
+# One sandbox for every MCP server on the machine. Start it from a checkout of this repository:
+#
+#   docker compose -f sandbox/compose.yml up -d --build
+#
+# An MCP server reaches it by joining the network below as an external one and naming the sandbox:
+#
+#   networks: { mcp-sandbox: { external: true, name: mcp-sandbox } }      # in the server's compose file
+#   new RemoteSandbox({ host: "mcp-sandbox" })                            # in the server
+#
+# What makes it a wall, each line of it: no env file and no secret, no volume, a network that leads
+# nowhere (`internal`: no way to the internet, the host or any other network), a read-only file system,
+# no capability, no way to gain one, and limits of memory and processes. A script that gets out of the
+# engine finds the engine's own files and the scripts that run beside it, and nothing else.
+name: mcp-sandbox
+services:
+  mcp-sandbox:
+    image: mcp-sandbox
+    build:
+      context: ..
+      dockerfile: sandbox/Dockerfile
+    environment:
+      # How many scripts run at once, for all servers together. Each may use 128 MB.
+      SANDBOX_MAX_RUNNING: ${SANDBOX_MAX_RUNNING:-8}
+    networks: [mcp-sandbox]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    pids_limit: 256
+    restart: unless-stopped
+networks:
+  mcp-sandbox:
+    name: mcp-sandbox
+    internal: true
