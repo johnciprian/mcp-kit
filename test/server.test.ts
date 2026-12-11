@@ -286,9 +286,9 @@ test("a script cannot reach past the functions it was given", async () => {
   const api = { things: { get: async () => "ok" } };
   const inside = await sandbox.run("return [typeof process, typeof require, typeof fetch, typeof globalThis.Deno].join()", api);
   assert.equal(inside.result, "undefined,undefined,undefined,undefined");
-  const inherited = await sandbox.run('return await __call("things", "constructor", "[]")', api);
-  assert.equal(inherited.ok, false);
-  assert.match(inherited.error ?? "", /There is no things\.constructor/);
+  // The door the namespaces call through is not a global: a script has the functions it was given and no other way to the parent.
+  const door = await sandbox.run("return [typeof __call, Object.keys(things).join()].join()", api);
+  assert.equal(door.result, "undefined,get");
   const loop = await sandbox.run("while (true) {}", api, { timeoutMs: 300 });
   assert.deepEqual([loop.ok, loop.error], [false, "The script ran out of time"]);
   const many = await sandbox.run("for (let i = 0; i < 5; i++) await things.get(i); return 1", api, { maxCalls: 3 });
@@ -298,6 +298,35 @@ test("a script cannot reach past the functions it was given", async () => {
   assert.match(big.error ?? "", /over the limit of 1000/);
   const env = await sandbox.run("return 1", { things: { get: async () => process.env.HOME ?? "" } });
   assert.equal(env.result, 1);
+});
+
+test("a function that throws, as a check of its arguments does, is a refusal the script sees, and the server lives", async () => {
+  const uncaught: unknown[] = [];
+  const note = (error: unknown) => uncaught.push(error);
+  process.on("uncaughtException", note);
+  try {
+    const api = {
+      things: {
+        // Throws before it returns a promise.
+        get: ((address: unknown) => {
+          if (typeof address !== "string" || !address.startsWith("/")) throw new Error("An address starts with one slash");
+          return Promise.resolve("ok");
+        }) as (...args: unknown[]) => Promise<unknown>,
+      },
+    };
+    const caught = await sandbox.run('try { await things.get("runs") } catch (error) { return error.message }', api);
+    assert.deepEqual([caught.ok, caught.result], [true, "An address starts with one slash"]);
+    assert.deepEqual(caught.calls, [{ call: 'things.get("runs")', ok: false }]);
+    const thrown = await sandbox.run('return await things.get("runs")', api);
+    assert.equal(thrown.ok, false);
+    assert.match(thrown.error ?? "", /An address starts with one slash/);
+    const fine = await sandbox.run('return await things.get("/runs")', api);
+    assert.equal(fine.result, "ok");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(uncaught, []);
+  } finally {
+    process.off("uncaughtException", note);
+  }
 });
 
 test("a server that would start without a check in front of its address does not start", async () => {

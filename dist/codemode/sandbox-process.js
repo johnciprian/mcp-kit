@@ -61,7 +61,9 @@ async function run(message) {
         deferred.settled.then(() => runtime.executePendingJobs());
         let parsed = [];
         try {
-            parsed = JSON.parse(context.getString(args));
+            const given = JSON.parse(context.getString(args));
+            if (Array.isArray(given))
+                parsed = given;
         }
         catch {
             // A script that passes what is not data calls with nothing.
@@ -71,11 +73,17 @@ async function run(message) {
     });
     context.setProp(context.global, "__call", call);
     call.dispose();
-    const namespaces = Object.entries(message.api)
+    // The door is taken off the globals once the namespaces hold it: a script calls `factory.get(...)`,
+    // and has no `__call` to send the parent anything else with.
+    const namespaces = `(() => {
+const __call = globalThis.__call;
+delete globalThis.__call;
+${Object.entries(message.api)
         .map(([namespace, names]) => `globalThis[${JSON.stringify(namespace)}] = Object.freeze({${names
         .map((name) => `${JSON.stringify(name)}: (...args) => __call(${JSON.stringify(namespace)}, ${JSON.stringify(name)}, JSON.stringify(args))`)
         .join(",")}});`)
-        .join("\n");
+        .join("\n")}
+})()`;
     const prelude = context.evalCode(namespaces, "prelude.js");
     if (prelude.error) {
         prelude.error.dispose();
