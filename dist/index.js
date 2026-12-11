@@ -1,5 +1,5 @@
 export { createKitServer, assertEnforced, MCP_PATH } from "./serve.js";
-export { tool, toolClasses, toolResult, toolError, registerTools, } from "./tools.js";
+export { tool, toolClasses, toolContent, toolResult, toolError, registerTools, } from "./tools.js";
 export { codeModeTools, searchCatalog } from "./codemode/index.js";
 export { ProcessSandbox, RemoteSandbox } from "./codemode/sandbox.js";
 export { DEFAULT_LIMITS } from "./codemode/protocol.js";

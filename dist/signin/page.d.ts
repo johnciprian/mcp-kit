@@ -18,4 +18,5 @@ export declare function loginPage(input: {
 export declare function welcomePage(input: {
     title: string;
     connectorUrl: string;
+    icon?: string;
 }): string;
