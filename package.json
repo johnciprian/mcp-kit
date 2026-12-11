@@ -12,7 +12,8 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./sandbox-process": "./dist/codemode/sandbox-process.js"
+    "./sandbox-process": "./dist/codemode/sandbox-process.js",
+    "./sandbox-server": "./dist/codemode/sandbox-server.js"
   },
   "files": [
     "dist",

@@ -10,7 +10,7 @@ export {
   type ToolDefinition,
 } from "./tools.js";
 export { codeModeTools, searchCatalog, type CatalogEntry, type CodeModeOptions } from "./codemode/index.js";
-export { ProcessSandbox, type Sandbox, type SandboxApi, type SandboxRun } from "./codemode/sandbox.js";
+export { ProcessSandbox, RemoteSandbox, type RemoteSandboxOptions, type Sandbox, type SandboxApi, type SandboxRun } from "./codemode/sandbox.js";
 export { DEFAULT_LIMITS, type SandboxLimits } from "./codemode/protocol.js";
 export { AuthorizationServer, DEFAULT_REDIRECT_URIS, GRANT_TTL_SECONDS, type SignIn } from "./signin/authorization.js";
 export { SignInStore } from "./signin/store.js";

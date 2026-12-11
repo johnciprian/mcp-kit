@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import { codeModeTools, createKitServer, decodeBase32, ProcessSandbox, tool, toolClasses, totpCode, type KitServer } from "../src/index.js";
+import { codeModeTools, createKitServer, decodeBase32, ProcessSandbox, RemoteSandbox, tool, toolClasses, totpCode, type KitServer } from "../src/index.js";
 
 const PUBLIC = "https://kit.test";
 const PASSWORD = "correct horse battery";
@@ -476,4 +476,52 @@ test("an answer is data whatever its keys are called, and only so many scripts r
   assert.deepEqual([first.ok, second.ok], [true, false]);
   assert.match(second.error ?? "", /1 scripts are running already/);
   assert.equal((await one.run("return 3", {})).result, 3);
+});
+
+test("a script runs the same in a sandbox server, which is another process and may be another container", async () => {
+  const port = 18732;
+  const serving = spawn(process.execPath, ["--import", "tsx", new URL("../src/codemode/sandbox-server.ts", import.meta.url).pathname], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      SANDBOX_PORT: String(port),
+      SANDBOX_MAX_RUNNING: "1",
+      SANDBOX_ENTRY: new URL("../src/codemode/sandbox-process.ts", import.meta.url).pathname,
+      SANDBOX_EXEC_ARGV: "--import tsx",
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    await new Promise<void>((resolve) => serving.stdout.on("data", (chunk: Buffer) => /ready on/.test(String(chunk)) && resolve()));
+    const remote = new RemoteSandbox({ host: "127.0.0.1", port });
+    const api = {
+      things: {
+        get: ((path: unknown) => {
+          if (typeof path !== "string" || !path.startsWith("/")) throw new Error("An address starts with one slash");
+          return Promise.resolve(things);
+        }) as (...args: unknown[]) => Promise<unknown>,
+      },
+    };
+    const counted = await remote.run('const all = await things.get("/things"); console.log("seen", all.length); return all.filter((t) => t.state === "open").length', api);
+    assert.deepEqual([counted.ok, counted.result, counted.logs], [true, 2, ["seen 3"]]);
+    assert.deepEqual(counted.calls, [{ call: 'things.get("/things")', ok: true }]);
+    const inside = await remote.run("return [typeof process, typeof require, typeof fetch, typeof __call].join()", api);
+    assert.equal(inside.result, "undefined,undefined,undefined,undefined");
+    const refused = await remote.run('return await things.get("things")', api);
+    assert.match(refused.error ?? "", /An address starts with one slash/);
+    const loop = await remote.run("while (true) {}", api, { timeoutMs: 300 });
+    assert.deepEqual([loop.ok, loop.error], [false, "The script ran out of time"]);
+    const many = await remote.run("for (let i = 0; i < 5; i++) await things.get('/' + i); return 1", api, { maxCalls: 3 });
+    assert.match(many.error ?? "", /may make 3 calls/);
+    // It says how many run at once: one here, so a second is told to try again, and the next after it runs.
+    const [first, second] = await Promise.all([remote.run("await things.get('/a'); return 1", api), remote.run("return 2", api)]);
+    assert.deepEqual([first.result, second.ok], [1, false]);
+    assert.match(second.error ?? "", /1 scripts are running already/);
+    assert.equal((await remote.run("return 3", api)).result, 3);
+  } finally {
+    serving.kill("SIGKILL");
+  }
+  // A sandbox that is not there is an error a model can act on, not a server that stops.
+  const gone = await new RemoteSandbox({ host: "127.0.0.1", port: 18733 }).run("return 1", {});
+  assert.equal(gone.ok, false);
+  assert.match(gone.error ?? "", /The sandbox does not answer/);
 });
