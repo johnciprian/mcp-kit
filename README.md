@@ -1,8 +1,8 @@
 # mcp-kit
 
-What every MCP server of mine shares, so that a new server is its tools and nothing else.
+What a self-hosted MCP server needs besides its tools: a sign-in of its own, a table of tools classed read or write, a guard at start-up, and code mode with a sandbox. A new server is then its tools and nothing else.
 
-It started as the parts of the iCloud Mail server (`johnciprian/icloud-mcp`) that had nothing to do with mail, rebuilt on version 2 of the MCP TypeScript SDK (`@modelcontextprotocol/server`), which serves the 2026-07-28 revision of MCP: stateless, one server per request.
+It started as the parts of a mail server that had nothing to do with mail, rebuilt on version 2 of the MCP TypeScript SDK (`@modelcontextprotocol/server`), which serves the 2026-07-28 revision of MCP: stateless, one server per request.
 
 ## What is in it
 
@@ -52,7 +52,7 @@ const kit = await createKitServer({
 await kit.start({ port: 8030, hostname: "0.0.0.0" });
 ```
 
-The server runs on Node 22 or newer. The two login secrets are made with `node scripts/new-login.mjs "Things"`, by the owner, in his own terminal.
+The server runs on Node 22 or newer. The two login secrets are made with `node scripts/new-login.mjs "Things"`, by the server's owner, in their own terminal.
 
 A server names the library by a commit of this repository, so that it changes only when the server says so:
 

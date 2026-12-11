@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Makes the two secrets a server's login needs, and prints them once. Run it yourself, in your own
-// terminal: `node scripts/new-login.mjs "AI Factory"`. Put both lines in the server's secrets file,
+// terminal: `node scripts/new-login.mjs "Things"`. Put both lines in the server's secrets file,
 // add the authenticator line to your authenticator app, and save both in your password manager.
 // Nothing is written anywhere by this script.
 import { randomBytes } from "node:crypto";
