@@ -1,6 +1,6 @@
 {
   "name": "@johnciprian/mcp-kit",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "What every MCP server of mine shares: the sign-in, the tool table, the start-up guard and code mode",
   "private": true,
   "type": "module",
@@ -36,5 +36,8 @@
     "@types/node": "^22.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.9.0"
+  },
+  "bin": {
+    "mcp-kit-sign-ins": "./dist/cli/sign-ins.js"
   }
 }

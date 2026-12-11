@@ -23,14 +23,21 @@ function isFromSandbox(message) {
 export class ProcessSandbox {
     entry;
     execArgv;
+    maxRunning;
+    running = 0;
     constructor(options = {}) {
         this.entry = options.entry ?? fileURLToPath(new URL("./sandbox-process.js", import.meta.url));
         this.execArgv = options.execArgv ?? [];
+        this.maxRunning = options.maxRunning ?? 4;
     }
     run(script, api, limits = {}) {
         const all = { ...DEFAULT_LIMITS, ...limits };
         const started = Date.now();
         const calls = [];
+        // A script is a process and up to its limit of memory, so their number has one too.
+        if (this.running >= this.maxRunning)
+            return Promise.resolve({ ok: false, error: `${this.maxRunning} scripts are running already. Try again in a moment.`, logs: [], calls, milliseconds: 0 });
+        this.running += 1;
         return new Promise((resolve) => {
             // An empty environment: whatever the server's process was given, a key above all, is not
             // handed down. The script could not read it anyway; this is the second wall.
@@ -45,6 +52,7 @@ export class ProcessSandbox {
                 if (over)
                     return;
                 over = true;
+                this.running -= 1;
                 clearTimeout(timer);
                 child.kill("SIGKILL");
                 resolve({ ...run, calls, milliseconds: Date.now() - started });

@@ -23,10 +23,14 @@ export interface ProcessSandboxOptions {
     entry?: string;
     /** Extra arguments for the runtime, before the file. Tests use it to load TypeScript. */
     execArgv?: string[];
+    /** How many scripts may run at once, 4 without it. Each is a process with an engine of its own. */
+    maxRunning?: number;
 }
 export declare class ProcessSandbox implements Sandbox {
     private readonly entry;
     private readonly execArgv;
+    private readonly maxRunning;
+    private running;
     constructor(options?: ProcessSandboxOptions);
     run(script: string, api: SandboxApi, limits?: Partial<SandboxLimits>): Promise<SandboxRun>;
 }

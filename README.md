@@ -68,6 +68,22 @@ A server names the library by a commit of this repository, so that it changes on
 - The process listens inside a container and publishes no port; a tunnel reaches it by the container's name.
 - The sign-ins file is on a volume. Deleting it signs every client out.
 
+## Who is signed in
+
+A sign-in lasts ninety days at most, however often it is refreshed. A server started with a new password or a new authenticator secret ends every sign-in the old ones let in. A login that succeeds is a line in the log, and `onSignIn` is told, for a server that tells its owner.
+
+Give the server `adminSocket: "/tmp/mcp-admin.sock"` and the owner sees and ends sign-ins where the server runs, as the server's user. The socket is a file with mode 0600; no address of the server leads to it.
+
+```bash
+docker exec <container> node node_modules/@johnciprian/mcp-kit/dist/cli/sign-ins.js list --socket /tmp/mcp-admin.sock
+docker exec <container> node node_modules/@johnciprian/mcp-kit/dist/cli/sign-ins.js end <id> --socket /tmp/mcp-admin.sock
+docker exec <container> node node_modules/@johnciprian/mcp-kit/dist/cli/sign-ins.js end-all --socket /tmp/mcp-admin.sock
+```
+
+## Limits
+
+A request to the sign-in's addresses is refused past 16 KB, before it is read. At most four scripts run at once (`maxRunning`). Give the container a memory limit and a limit of processes as well: a script may use 128 MB.
+
 ## Working on it
 
 ```bash

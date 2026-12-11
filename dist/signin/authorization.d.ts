@@ -6,6 +6,11 @@ export declare const CODE_TTL_SECONDS = 120;
 export declare const ACCESS_TOKEN_TTL_SECONDS: number;
 /** Each refresh rotates it, so an idle device signs in again after this. */
 export declare const REFRESH_TOKEN_TTL_SECONDS: number;
+/**
+ * How long a sign-in lasts at most, however often it is refreshed. Without it a sign-in that is used
+ * lives for ever, and a device nobody remembers stays signed in.
+ */
+export declare const GRANT_TTL_SECONDS: number;
 /** Registration is open to anyone who can reach the server, so the number of clients is capped. */
 export declare const MAX_CLIENTS = 100;
 /**
@@ -29,6 +34,19 @@ export interface AuthorizationRequest {
     scopes: string[];
     state?: string;
     resource?: string;
+    /** The network address the login came from. */
+    address?: string;
+}
+/** A sign-in as the owner's list shows it. */
+export interface SignIn {
+    id: string;
+    /** The client's name as it gave it, which anyone can choose. */
+    client: string;
+    createdAt: number;
+    lastUsedAt: number;
+    /** When it ends by itself. */
+    endsAt: number;
+    address?: string;
 }
 export interface AuthorizationServerOptions {
     store: SignInStore;
@@ -48,6 +66,16 @@ export declare class AuthorizationServer {
     /** Told when a sign-in is revoked, so whoever holds something open for it can end it. */
     onGrantRevoked: ((grant: string) => void) | undefined;
     constructor(options: AuthorizationServerOptions);
+    /** The sign-ins that are alive, newest first. */
+    signIns(): SignIn[];
+    /** End one sign-in, named by its id or by the start of it when that names only one. False when it names none or several. */
+    endSignIn(id: string): Promise<boolean>;
+    /** End every sign-in. Answers with how many there were. */
+    endAllSignIns(): Promise<number>;
+    /** Whether a sign-in is still within its time. One that is not is ended here. */
+    private grantAlive;
+    /** Forget the records of sign-ins that have no token left, or whose time is over. */
+    private sweepGrants;
     /**
      * Registers a client that asked to be (dynamic client registration). Kept for clients that do not
      * yet send a metadata document; the newer way needs no registration at all.

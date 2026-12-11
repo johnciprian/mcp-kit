@@ -34,6 +34,8 @@ export interface ProcessSandboxOptions {
   entry?: string;
   /** Extra arguments for the runtime, before the file. Tests use it to load TypeScript. */
   execArgv?: string[];
+  /** How many scripts may run at once, 4 without it. Each is a process with an engine of its own. */
+  maxRunning?: number;
 }
 
 /** Whether what the child sent has the shape of one of its messages. The child runs a stranger's script, so it is not taken on trust. */
@@ -50,16 +52,23 @@ function isFromSandbox(message: unknown): message is FromSandbox {
 export class ProcessSandbox implements Sandbox {
   private readonly entry: string;
   private readonly execArgv: string[];
+  private readonly maxRunning: number;
+  private running = 0;
 
   constructor(options: ProcessSandboxOptions = {}) {
     this.entry = options.entry ?? fileURLToPath(new URL("./sandbox-process.js", import.meta.url));
     this.execArgv = options.execArgv ?? [];
+    this.maxRunning = options.maxRunning ?? 4;
   }
 
   run(script: string, api: SandboxApi, limits: Partial<SandboxLimits> = {}): Promise<SandboxRun> {
     const all: SandboxLimits = { ...DEFAULT_LIMITS, ...limits };
     const started = Date.now();
     const calls: SandboxRun["calls"] = [];
+    // A script is a process and up to its limit of memory, so their number has one too.
+    if (this.running >= this.maxRunning)
+      return Promise.resolve({ ok: false, error: `${this.maxRunning} scripts are running already. Try again in a moment.`, logs: [], calls, milliseconds: 0 });
+    this.running += 1;
     return new Promise((resolve) => {
       // An empty environment: whatever the server's process was given, a key above all, is not
       // handed down. The script could not read it anyway; this is the second wall.
@@ -73,6 +82,7 @@ export class ProcessSandbox implements Sandbox {
       const finish = (run: Omit<SandboxRun, "calls" | "milliseconds">) => {
         if (over) return;
         over = true;
+        this.running -= 1;
         clearTimeout(timer);
         child.kill("SIGKILL");
         resolve({ ...run, calls, milliseconds: Date.now() - started });
