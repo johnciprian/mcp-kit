@@ -1,6 +1,6 @@
 {
   "name": "@johnciprian/mcp-kit",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "What every MCP server of mine shares: the sign-in, the tool table, the start-up guard and code mode",
   "private": true,
   "type": "module",

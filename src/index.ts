@@ -1,4 +1,4 @@
-export { createKitServer, assertEnforced, MCP_PATH, type KitServer, type KitServerOptions } from "./serve.js";
+export { createKitServer, assertEnforced, MCP_PATH, type KitIcon, type KitServer, type KitServerOptions } from "./serve.js";
 export {
   tool,
   toolClasses,

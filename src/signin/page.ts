@@ -75,19 +75,23 @@ ${fields}
 }
 
 /** What a browser sees at the server's own address: that it is up, and how to add it in Claude. */
-export function welcomePage(input: { title: string; connectorUrl: string }): string {
+export function welcomePage(input: { title: string; connectorUrl: string; icon?: string }): string {
   const title = escapeHtml(input.title);
+  const icon = input.icon === undefined ? undefined : escapeHtml(input.icon);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
+${icon === undefined ? "" : `<link rel="icon" href="${icon}">`}
 <style>
 ${STYLE}
+img { width: 56px; height: 56px; border-radius: 13px; }
 </style>
 </head>
 <body>
+${icon === undefined ? "" : `<img src="${icon}" alt="">`}
 <h1>${title} is running</h1>
 <p>This is an MCP server. To use it, add it in Claude:</p>
 <ol>
