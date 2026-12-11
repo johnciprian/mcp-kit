@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import { codeModeTools, createKitServer, decodeBase32, ProcessSandbox, tool, toolClasses, totpCode, type KitServer } from "../src/index.js";
+import { codeModeTools, createKitServer, decodeBase32, ProcessSandbox, tool, toolClasses, toolContent, toolResult, totpCode, type KitServer } from "../src/index.js";
 
 const PUBLIC = "https://kit.test";
 const PASSWORD = "correct horse battery";
@@ -395,4 +395,17 @@ test("a server's icon is answered without a sign-in, named to a client, and open
     }),
     /icon's path/,
   );
+});
+
+test("a tool's answer can be a picture with its text, and data that only looks like one stays data", () => {
+  const blocks = [
+    { type: "text" as const, text: "One picture." },
+    { type: "image" as const, data: "iVBORw==", mimeType: "image/png" },
+  ];
+  assert.deepEqual(toolResult(toolContent(blocks)), { content: blocks });
+  // What a tool read from elsewhere and passes on cannot make itself content: it has no way to carry the mark.
+  const lookalike = JSON.parse(JSON.stringify({ ...toolContent(blocks) })) as Record<string, unknown>;
+  const answer = toolResult(lookalike);
+  assert.equal(answer.content.length, 1);
+  assert.equal(answer.content[0]?.type, "text");
 });

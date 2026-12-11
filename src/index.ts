@@ -2,10 +2,12 @@ export { createKitServer, assertEnforced, MCP_PATH, type KitIcon, type KitServer
 export {
   tool,
   toolClasses,
+  toolContent,
   toolResult,
   toolError,
   registerTools,
   type ToolClass,
+  type ToolContent,
   type ToolContext,
   type ToolDefinition,
 } from "./tools.js";

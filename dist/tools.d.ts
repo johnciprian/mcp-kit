@@ -29,6 +29,18 @@ export interface ToolDefinition<Input extends z.ZodObject = z.ZodObject> {
 /** Keeps a tool's input type through the table. */
 export declare function tool<Input extends z.ZodObject>(definition: ToolDefinition<Input>): ToolDefinition;
 export declare function toolClasses(table: readonly ToolDefinition[]): Record<string, ToolClass>;
+/** Marks an answer that is already content blocks. A symbol, so that no data a tool passes on can carry it. */
+declare const READY: unique symbol;
+/** An answer that is more than text, such as a picture a model looks at: see `toolContent`. */
+export interface ToolContent {
+    [READY]: true;
+    content: CallToolResult["content"];
+}
+/**
+ * For a tool whose answer is not only text: a picture as an `image` block, with the text that goes
+ * with it. `run` returns this in place of data, and the blocks go to the client as they are.
+ */
+export declare function toolContent(content: CallToolResult["content"]): ToolContent;
 /** What a tool's answer becomes on the wire: text a model reads, and the same as structured content when it is an object. */
 export declare function toolResult(value: unknown): CallToolResult;
 /** A failure a model can act on: what went wrong, in words, marked as an error. */
@@ -41,3 +53,4 @@ export declare function registerTools(server: McpServer, table: readonly ToolDef
     readOnly: boolean;
     context: ToolContext;
 }): string[];
+export {};
